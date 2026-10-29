@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 SINGLE_DAY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_[A-Za-z0-9_-]+$")
 MULTI_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}--\d{2}_[A-Za-z0-9_-]+$")
 SEASONAL_PATTERN = re.compile(r"^\d{4}-00_[A-Za-z0-9_-]+$")
-SUB_ALBUM_PATTERN = re.compile(r"^\d{2}_[A-Za-z0-9_-]+$")
+SUB_ALBUM_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 YEAR_DIR_PATTERN = re.compile(r"^\d{4}$")
 FRAME_RANGE_PATTERN = re.compile(r"^(\d+)-(\d+)$")
 

@@ -245,7 +245,9 @@ def test_cli_cache_status_warm_and_evict(
     assert not cached_album.exists()
 
 
-def test_cli_init_parent_and_subalbum(tmp_path: Path) -> None:
+def test_cli_init_parent_and_subalbum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     profiles_file = _write_test_profiles(tmp_path)
     archive_dir = tmp_path / "Archive"
 
@@ -319,4 +321,49 @@ def test_cli_init_parent_and_subalbum(tmp_path: Path) -> None:
     assert eff.locations == ["Asia", "Asia/China/Beijing"]
     assert len(eff.gear.digital) == 1
     assert eff.gear.digital[0].body == "Canon EOS R10"
+
+    # 3. Create subalbum directly from inside parent_dir (simulating context menu "Create here" in cwd)
+    monkeypatch.chdir(parent_dir)
+    res_context_menu = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--name",
+            "02_Japan",
+            "--locations",
+            "Asia/Japan/Tokyo",
+            "--digital",
+            "none",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_context_menu.exit_code == 0, res_context_menu.output
+    japan_dir = parent_dir / "02_Japan"
+    assert japan_dir.is_dir()
+    assert (japan_dir / "RAW").is_dir()
+    assert (japan_dir / "album.yaml").is_file()
+
+    # 4. Create subalbum with arbitrary name "China" (verifying no "01_" prefix is forced)
+    res_china = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--name",
+            "China",
+            "--digital",
+            "none",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_china.exit_code == 0, res_china.output
+    plain_china_dir = parent_dir / "China"
+    assert plain_china_dir.is_dir()
+    assert (plain_china_dir / "album.yaml").is_file()
+    assert not (parent_dir / "01_China_China").exists()
 

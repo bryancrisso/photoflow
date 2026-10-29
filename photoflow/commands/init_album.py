@@ -90,12 +90,8 @@ def build_folder_name(
 
     if mode == "subalbum":
         year_str = date_start[:4] if len(date_start) >= 4 and date_start[:4].isdigit() else "2026"
-        if SUB_ALBUM_PATTERN.match(slug):
-            folder_name = slug
-        else:
-            folder_name = f"01_{slug}"
-        validate_album_folder_name(folder_name, allow_subalbum=True)
-        return year_str, folder_name
+        validate_album_folder_name(slug, allow_subalbum=True)
+        return year_str, slug
 
     if mode == "parent":
         year_str = date_start[:4]
@@ -122,6 +118,12 @@ def build_folder_name(
 
 
 def init_command(
+    target_dir: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Target album directory (or parent directory for subalbum). Defaults to current working directory if inside an album.",
+        ),
+    ] = None,
     mode: Annotated[
         str | None,
         typer.Option("--mode", "-m", help="Album mode: flat, parent, or subalbum."),
@@ -188,68 +190,110 @@ def init_command(
     root_dir = (archive_root or profiles.archive_root_path).expanduser()
 
     # 1. Mode selection
+    cwd = Path.cwd().resolve()
+    is_in_album = (cwd / "album.yaml").is_file()
+
     resolved_mode = (mode or "").strip().lower()
     if not resolved_mode:
+        default_mode = "subalbum" if is_in_album else "flat"
         resolved_mode = Prompt.ask(
             "Album Mode",
             choices=["flat", "parent", "subalbum"],
-            default="flat",
+            default=default_mode,
         ).lower()
     if resolved_mode not in {"flat", "parent", "subalbum"}:
         console.print(f"[red]Invalid mode '{resolved_mode}'. Must be flat, parent, or subalbum.[/red]")
         raise typer.Exit(code=1)
 
     resolved_parent_dir: Path | None = None
+    parent_yaml_cfg: AlbumConfig | None = None
     if resolved_mode == "subalbum":
         if parent_path is not None:
-            resolved_parent_dir = parent_path.expanduser()
+            resolved_parent_dir = parent_path.expanduser().resolve()
+        elif target_dir is not None:
+            resolved_parent_dir = target_dir.expanduser().resolve()
+        elif is_in_album:
+            resolved_parent_dir = cwd
         else:
-            raw_parent = Prompt.ask("Parent album folder path")
-            p_cand = Path(raw_parent).expanduser()
-            if not p_cand.is_absolute() and not p_cand.exists():
-                p_cand = root_dir / p_cand
-            resolved_parent_dir = p_cand
+            raw_parent = Prompt.ask("Parent album folder path", default=str(cwd))
+            p_text = raw_parent.strip()
+            if not p_text or p_text == ".":
+                p_cand = cwd
+            else:
+                p_cand = Path(p_text).expanduser()
+                if not p_cand.is_absolute() and not p_cand.exists():
+                    p_cand = root_dir / p_cand
+            resolved_parent_dir = p_cand.resolve()
+
+        if resolved_parent_dir is not None and (resolved_parent_dir / "album.yaml").is_file():
+            try:
+                parent_yaml_cfg = load_effective_album_yaml(resolved_parent_dir)
+            except Exception:
+                parent_yaml_cfg = None
 
     # 2. Dates, Name, Category, Locations
+    default_date = (
+        (parent_yaml_cfg.date_start if parent_yaml_cfg and parent_yaml_cfg.date_start else None)
+        or "2026-05-14"
+    )
     resolved_date_start = (date_start or "").strip()
     if not resolved_date_start:
         prompt_label = (
             "Start Date (YYYY-MM-DD or YYYY-MM)"
-            if resolved_mode == "parent"
+            if resolved_mode in {"parent", "subalbum"}
             else "Date (YYYY-MM-DD or YYYY-00)"
         )
-        resolved_date_start = Prompt.ask(prompt_label, default="2026-05-14").strip()
+        try:
+            resolved_date_start = Prompt.ask(prompt_label, default=default_date).strip()
+        except (EOFError, KeyboardInterrupt):
+            resolved_date_start = default_date
 
     resolved_date_end = date_end.strip() if date_end is not None else None
-    if resolved_mode == "parent" and not resolved_date_end:
-        resolved_date_end = Prompt.ask(
-            "End Date (YYYY-MM-DD or YYYY-MM)",
-            default=resolved_date_start,
-        ).strip()
+    if resolved_mode in {"parent", "subalbum"} and not resolved_date_end:
+        default_end = (
+            (parent_yaml_cfg.date_end if parent_yaml_cfg and parent_yaml_cfg.date_end else None)
+            or resolved_date_start
+        )
+        try:
+            resolved_date_end = Prompt.ask(
+                "End Date (YYYY-MM-DD or YYYY-MM)",
+                default=default_end,
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            resolved_date_end = default_end
     elif resolved_date_end is None:
         resolved_date_end = resolved_date_start
 
     resolved_name = (name or "").strip()
     if not resolved_name:
         name_prompt = (
-            "Sub-album Leg Name (e.g. 01_China)"
+            "Sub-album Leg Name (e.g. China or 01_China)"
             if resolved_mode == "subalbum"
             else "Event Name (e.g. LakeDistrict_Hike)"
         )
         resolved_name = Prompt.ask(name_prompt).strip()
 
-    default_category = "Trip" if resolved_mode in {"parent", "subalbum"} else "Event"
+    default_category = (
+        (parent_yaml_cfg.category if parent_yaml_cfg and parent_yaml_cfg.category else None)
+        or ("Trip" if resolved_mode in {"parent", "subalbum"} else "Event")
+    )
     resolved_category = (category or "").strip()
     if not resolved_category:
-        resolved_category = Prompt.ask(
-            "Category (Trip/Day_Outing/Event/Film_Roll/Shoot/Misc)",
-            default=default_category,
-        ).strip()
+        try:
+            resolved_category = Prompt.ask(
+                "Category (Trip/Day_Outing/Event/Film_Roll/Shoot/Misc)",
+                default=default_category,
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            resolved_category = default_category
 
     if locations is not None:
         raw_locations = locations
     else:
-        raw_locations = Prompt.ask("Locations (comma-separated, e.g. Europe/UK/Lake District)", default="")
+        try:
+            raw_locations = Prompt.ask("Locations (comma-separated, e.g. Europe/UK/Lake District)", default="")
+        except (EOFError, KeyboardInterrupt):
+            raw_locations = ""
     location_list = [loc.strip() for loc in raw_locations.split(",") if loc.strip()]
 
     # 3. Decoupled Gear & Film Selector
@@ -259,10 +303,13 @@ def init_command(
         raw_dig = digital_cameras
     else:
         dig_hint = f" ({', '.join(avail_digital)})" if avail_digital else ""
-        raw_dig = Prompt.ask(
-            f"Digital camera keys{dig_hint} (comma-separated, or 'none')",
-            default="",
-        )
+        try:
+            raw_dig = Prompt.ask(
+                f"Digital camera keys{dig_hint} (comma-separated, or 'none')",
+                default="",
+            )
+        except (EOFError, KeyboardInterrupt):
+            raw_dig = ""
 
     if raw_dig.strip() and raw_dig.strip().lower() != "none":
         for cam_key in [k.strip() for k in raw_dig.split(",") if k.strip()]:

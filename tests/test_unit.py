@@ -42,6 +42,7 @@ from photoflow.core.yaml_loader import (
         "2026-05-14_LakeDistrict_Hike",
         "2026-07--09_Asia_Trip",
         "2026-00_Summer_Portra400",
+        "China",
         "01_China",
         "02_Japan-Tokyo_Leg",
     ],
@@ -51,22 +52,38 @@ def test_valid_album_folder_names(folder_name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "invalid_name",
+    "invalid_top_level",
     [
+        "China",
+        "01_China",
         "LakeDistrict_Hike",
         "2026-5-4_BadDate",
         "2026-07---09_Trip",
         "2026-05-14_",
-        "1_China",
         "2026-05-14_Spaces Not Allowed",
     ],
 )
-def test_invalid_album_folder_names(invalid_name: str) -> None:
+def test_invalid_top_level_album_folder_names(invalid_top_level: str) -> None:
     with pytest.raises(ValueError):
-        validate_album_folder_name(invalid_name, allow_subalbum=True)
+        validate_album_folder_name(invalid_top_level, allow_subalbum=False)
+
+
+@pytest.mark.parametrize(
+    "invalid_subalbum",
+    [
+        "China Spaces",
+        "China/Beijing",
+        "China:Sub",
+    ],
+)
+def test_invalid_subalbum_folder_names(invalid_subalbum: str) -> None:
+    with pytest.raises(ValueError):
+        validate_album_folder_name(invalid_subalbum, allow_subalbum=True)
 
 
 def test_subalbum_disallowed_at_top_level() -> None:
+    with pytest.raises(ValueError):
+        validate_album_folder_name("China", allow_subalbum=False)
     with pytest.raises(ValueError):
         validate_album_folder_name("01_China", allow_subalbum=False)
 
