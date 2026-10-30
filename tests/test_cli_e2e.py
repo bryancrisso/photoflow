@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from photoflow.cli import app
+from photoflow.core.config import load_profiles
 from photoflow.core.xmp_sidecar import extract_existing_tags, get_sidecar_path, read_metadata_batch
 from photoflow.core.yaml_loader import load_effective_album_yaml
 
@@ -78,6 +79,7 @@ def test_cli_init_and_stamp_e2e_lifecycle(tmp_path: Path) -> None:
             "Europe/UK/Lake District",  # Locations
             "r10",  # Digital camera key
             "canon_18_150",  # Digital lens key
+            "y",  # Add a film roll?
             "R045",  # Film Roll ID
             "om1",  # Film camera key
             "zuiko_50, zuiko_28",  # Film lenses
@@ -86,7 +88,7 @@ def test_cli_init_and_stamp_e2e_lifecycle(tmp_path: Path) -> None:
             "gold200",  # Film stock key
             "Standard",  # Process
             "malaysia",  # Lab key
-            "",  # Finish adding film rolls
+            "",  # Add another film roll? -> Enter (default n) finishes!
         ]
     ) + "\n"
 
@@ -366,4 +368,105 @@ def test_cli_init_parent_and_subalbum(
     assert plain_china_dir.is_dir()
     assert (plain_china_dir / "album.yaml").is_file()
     assert not (parent_dir / "01_China_China").exists()
+
+
+def test_cli_auto_roll_id_sequential_tracking(tmp_path: Path) -> None:
+    profiles_file = _write_test_profiles(tmp_path)
+    archive_dir = tmp_path / "Archive"
+
+    # 1. Initialize parent trip album
+    res_parent = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "parent",
+            "--date-start",
+            "2026-07-01",
+            "--date-end",
+            "2026-09-15",
+            "--name",
+            "Asia_Trip",
+            "--category",
+            "Trip",
+            "--digital",
+            "none",
+            "--rolls",
+            "0",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_parent.exit_code == 0, res_parent.output
+    parent_dir = archive_dir / "2026" / "2026-07--09_Asia_Trip"
+
+    # 2. 01_China with 1 roll using --auto-roll-id
+    res_china = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--parent",
+            str(parent_dir),
+            "--name",
+            "01_China",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_china.exit_code == 0, res_china.output
+    china_cfg = load_effective_album_yaml(parent_dir / "01_China")
+    assert [r.roll_id for r in china_cfg.gear.film] == ["R001"]
+
+    # 3. 02_Japan with 3 rolls using --auto-roll-id
+    res_japan = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--parent",
+            str(parent_dir),
+            "--name",
+            "02_Japan",
+            "--auto-roll-id",
+            "--rolls",
+            "3",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_japan.exit_code == 0, res_japan.output
+    japan_cfg = load_effective_album_yaml(parent_dir / "02_Japan")
+    assert [r.roll_id for r in japan_cfg.gear.film] == ["R002", "R003", "R004"]
+
+    # 4. 03_Malaysia with 1 roll using --auto-roll-id
+    res_malaysia = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--parent",
+            str(parent_dir),
+            "--name",
+            "03_Malaysia",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_malaysia.exit_code == 0, res_malaysia.output
+    malaysia_cfg = load_effective_album_yaml(parent_dir / "03_Malaysia")
+    assert [r.roll_id for r in malaysia_cfg.gear.film] == ["R005"]
+
+    # 5. Assert profiles.yaml has last_roll_id: "R005"
+    reloaded_profiles = load_profiles(profiles_file)
+    assert reloaded_profiles.last_roll_id == "R005"
 

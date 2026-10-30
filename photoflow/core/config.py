@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 
 DEFAULT_PROFILES_PATH = Path("~/.config/photoflow/profiles.yaml")
@@ -53,11 +54,14 @@ class ProfilesConfig(BaseModel):
     digikam_db: str = "~/PhotoWorkspace/digikam_db/digikam4.db"
     rclone_cache_dir: str = "~/PhotoWorkspace/.rclone_cache/vfs/gdrive/PhotoArchive"
     rclone_rc_url: str = "http://127.0.0.1:5572"
+    last_roll_id: str | None = None
 
     cameras: CamerasInventory = Field(default_factory=CamerasInventory)
     lenses: dict[str, str] = Field(default_factory=dict)
     film_stocks: dict[str, FilmStockProfile] = Field(default_factory=dict)
     labs: dict[str, str] = Field(default_factory=dict)
+
+    _config_source: Path | None = PrivateAttr(default=None)
 
     @field_validator("lenses", mode="before")
     @classmethod
@@ -99,6 +103,48 @@ class ProfilesConfig(BaseModel):
         """Resolve a processing lab key from profiles.yaml or return the literal string."""
         return self.labs.get(key_or_name, key_or_name)
 
+    def to_yaml_dict(self) -> dict[str, Any]:
+        """Convert ProfilesConfig to a clean dictionary matching profiles.yaml layout."""
+        data: dict[str, Any] = {
+            "archive_root": self.archive_root,
+            "digikam_db": self.digikam_db,
+            "rclone_cache_dir": self.rclone_cache_dir,
+            "rclone_rc_url": self.rclone_rc_url,
+        }
+        if self.last_roll_id is not None:
+            data["last_roll_id"] = self.last_roll_id
+        data["cameras"] = {
+            "digital": {
+                k: {
+                    "make": v.make,
+                    "model": v.model,
+                    **({"mount": v.mount} if v.mount is not None else {}),
+                }
+                for k, v in self.cameras.digital.items()
+            },
+            "film": {
+                k: {
+                    "make": v.make,
+                    "model": v.model,
+                    "format": v.format,
+                    **({"mount": v.mount} if v.mount is not None else {}),
+                }
+                for k, v in self.cameras.film.items()
+            },
+        }
+        data["lenses"] = dict(self.lenses)
+        data["film_stocks"] = {
+            k: {
+                "brand": v.brand,
+                "name": v.name,
+                "type": v.type,
+                "iso": v.iso,
+            }
+            for k, v in self.film_stocks.items()
+        }
+        data["labs"] = dict(self.labs)
+        return data
+
 
 def load_profiles(config_path: Path | str | None = None) -> ProfilesConfig:
     """Load and validate ~/.config/photoflow/profiles.yaml."""
@@ -109,9 +155,51 @@ def load_profiles(config_path: Path | str | None = None) -> ProfilesConfig:
         path = Path(config_path).expanduser()
 
     if not path.exists():
-        return ProfilesConfig()
+        cfg = ProfilesConfig()
+        cfg._config_source = path
+        return cfg
 
     with path.open("r", encoding="utf-8") as fh:
         raw_data = yaml.safe_load(fh) or {}
 
-    return ProfilesConfig.model_validate(raw_data)
+    cfg = ProfilesConfig.model_validate(raw_data)
+    cfg._config_source = path
+    return cfg
+
+
+def save_profiles(config: ProfilesConfig, path: Path | str | None = None) -> None:
+    """Save ProfilesConfig cleanly and atomically back to path or ~/.config/photoflow/profiles.yaml."""
+    if path is None:
+        target_path = (
+            config._config_source
+            or (
+                Path(os.environ["PHOTOFLOW_PROFILES"]).expanduser()
+                if "PHOTOFLOW_PROFILES" in os.environ
+                else (
+                    Path(os.environ["PHOTOFLOW_CONFIG"]).expanduser()
+                    if "PHOTOFLOW_CONFIG" in os.environ
+                    else DEFAULT_PROFILES_PATH.expanduser()
+                )
+            )
+        )
+    else:
+        target_path = Path(path).expanduser()
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = config.to_yaml_dict()
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=target_path.parent,
+        delete=False,
+        prefix=".profiles_",
+        suffix=".tmp",
+    ) as tmp:
+        yaml.safe_dump(payload, tmp, sort_keys=False, allow_unicode=True)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        tmp_name = tmp.name
+
+    os.replace(tmp_name, target_path)
+    config._config_source = target_path

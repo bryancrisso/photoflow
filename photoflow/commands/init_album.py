@@ -9,10 +9,11 @@ from typing import Annotated
 import typer
 from rich.console import Console
 from rich.panel import Panel
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 
 from photoflow.core.config import ProfilesConfig, load_profiles
 from photoflow.core.digikam_db import update_digikam_album
+from photoflow.core.roll_registry import commit_roll_id, get_next_suggested_roll_id
 from photoflow.core.yaml_loader import (
     MEDIA_SUBFOLDERS,
     SUB_ALBUM_PATTERN,
@@ -171,6 +172,37 @@ def init_command(
     notes: Annotated[
         str | None,
         typer.Option("--notes", help="Optional album notes."),
+    ] = None,
+    auto_roll_id: Annotated[
+        bool,
+        typer.Option(
+            "--auto-roll-id",
+            help="Automatically accept sequential suggested Roll ID (e.g. R001, R042).",
+        ),
+    ] = False,
+    rolls: Annotated[
+        int | None,
+        typer.Option("--rolls", help="Number of film rolls to initialize (e.g. 1 or 3)."),
+    ] = None,
+    film_camera: Annotated[
+        str | None,
+        typer.Option("--film-camera", help="Default film camera key for auto rolls."),
+    ] = None,
+    film_lenses: Annotated[
+        str | None,
+        typer.Option("--film-lens", "--film-lenses", help="Default film lens key(s) for auto rolls."),
+    ] = None,
+    film_stock: Annotated[
+        str | None,
+        typer.Option("--film-stock", help="Default film stock key for auto rolls."),
+    ] = None,
+    film_process: Annotated[
+        str | None,
+        typer.Option("--process", help="Default film process for auto rolls."),
+    ] = None,
+    film_lab: Annotated[
+        str | None,
+        typer.Option("--lab", help="Default processing lab for auto rolls."),
     ] = None,
     archive_root: Annotated[
         Path | None,
@@ -334,37 +366,89 @@ def init_command(
             )
 
     film_rolls_list: list[FilmRollConfig] = []
-    # Only prompt for film rolls interactively if digital_cameras was not explicitly passed as CLI-only non-interactive flag,
-    # or always allow interactive prompt until blank roll_id
-    if digital_cameras is None:
+    session_allocated: set[str] = set()
+
+    # Determine whether to prompt for film rolls:
+    # If rolls is explicitly 0, skip film rolls.
+    # If digital_cameras is passed via CLI option (and neither auto_roll_id nor rolls was passed), skip film rolls.
+    skip_film = (rolls == 0) or (digital_cameras is not None and rolls is None and not auto_roll_id)
+
+    if not skip_film:
         avail_film_cams = ", ".join(profiles.cameras.film.keys())
         avail_lenses = ", ".join(profiles.lenses.keys())
         avail_stocks = ", ".join(profiles.film_stocks.keys())
         avail_labs = ", ".join(profiles.labs.keys())
 
+        effective_target_rolls = rolls
+        if auto_roll_id and effective_target_rolls is None:
+            effective_target_rolls = 1
+
+        roll_idx = 0
         while True:
-            roll_id = Prompt.ask(
-                "Add Film Roll ID (e.g. R045, or press Enter to finish)",
-                default="",
-            ).strip()
-            if not roll_id or roll_id.lower() == "none":
+            if effective_target_rolls is not None and roll_idx >= effective_target_rolls:
                 break
 
+            suggested_id = get_next_suggested_roll_id(profiles, session_allocated)
+
+            if auto_roll_id:
+                roll_id = suggested_id
+            else:
+                if effective_target_rolls is None:
+                    confirm_label = (
+                        "Add a film roll?" if roll_idx == 0 else "Add another film roll?"
+                    )
+                    try:
+                        wants_roll = Confirm.ask(confirm_label, default=False)
+                    except (EOFError, KeyboardInterrupt):
+                        wants_roll = False
+                    if not wants_roll:
+                        break
+
+                console.print(f"Suggested Roll ID: [{suggested_id}]")
+                try:
+                    raw_roll = Prompt.ask(
+                        "Enter Roll ID (press Enter to accept)",
+                        default=suggested_id,
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    raw_roll = suggested_id if effective_target_rolls is not None else "done"
+
+                if not raw_roll or raw_roll.lower() in {"done", "none", "q", "exit", "no"}:
+                    break
+                roll_id = raw_roll
+
+            session_allocated.add(roll_id)
+            roll_idx += 1
+
             default_cam_key = next(iter(profiles.cameras.film.keys()), "om1")
-            cam_key = Prompt.ask(
-                f"Film camera key ({avail_film_cams})",
-                default=default_cam_key,
-            ).strip()
+            if auto_roll_id:
+                cam_key = film_camera or default_cam_key
+            else:
+                try:
+                    cam_key = Prompt.ask(
+                        f"Film camera key ({avail_film_cams})",
+                        default=film_camera or default_cam_key,
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    cam_key = film_camera or default_cam_key
+
             fcam = profiles.cameras.film.get(cam_key)
             cam_make = fcam.make if fcam else cam_key
             cam_model = fcam.model if fcam else cam_key
             cam_format = fcam.format if fcam else "35mm"
 
             default_flens = next(iter(profiles.lenses.keys()), "")
-            raw_flenses = Prompt.ask(
-                f"Film lens key(s) ({avail_lenses})",
-                default=default_flens,
-            ).strip()
+            if auto_roll_id:
+                raw_flenses = film_lenses or default_flens
+            else:
+                try:
+                    raw_flenses = Prompt.ask(
+                        f"Film lens key(s) ({avail_lenses})",
+                        default=film_lenses or default_flens,
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    raw_flenses = film_lenses or default_flens
+
             roll_lens_keys = [k.strip() for k in raw_flenses.split(",") if k.strip()]
             roll_lenses = [profiles.resolve_lens(k) for k in roll_lens_keys]
 
@@ -373,41 +457,69 @@ def init_command(
             if len(roll_lenses) == 1:
                 default_lens_val = roll_lenses[0]
             elif len(roll_lenses) > 1:
-                raw_def = Prompt.ask(
-                    f"Default lens for roll {roll_id} ({', '.join(roll_lens_keys)} or 'none')",
-                    default=roll_lens_keys[0],
-                ).strip()
-                if raw_def and raw_def.lower() != "none":
-                    default_lens_val = profiles.resolve_lens(raw_def)
+                if auto_roll_id:
+                    default_lens_val = roll_lenses[0]
+                else:
+                    try:
+                        raw_def = Prompt.ask(
+                            f"Default lens for roll {roll_id} ({', '.join(roll_lens_keys)} or 'none')",
+                            default=roll_lens_keys[0],
+                        ).strip()
+                        if raw_def and raw_def.lower() != "none":
+                            default_lens_val = profiles.resolve_lens(raw_def)
+                    except (EOFError, KeyboardInterrupt):
+                        default_lens_val = roll_lenses[0]
 
-                raw_ov = Prompt.ask(
-                    "Frame lens overrides (e.g. 'zuiko_28: 14-18, 22' or blank)",
-                    default="",
-                ).strip()
-                if raw_ov:
-                    overrides_list = parse_lens_overrides_input(raw_ov, profiles)
+                    try:
+                        raw_ov = Prompt.ask(
+                            "Frame lens overrides (e.g. 'zuiko_28: 14-18, 22' or blank)",
+                            default="",
+                        ).strip()
+                        if raw_ov:
+                            overrides_list = parse_lens_overrides_input(raw_ov, profiles)
+                    except (EOFError, KeyboardInterrupt):
+                        overrides_list = []
 
             default_stock_key = next(iter(profiles.film_stocks.keys()), "gold200")
-            stock_key = Prompt.ask(
-                f"Film stock key ({avail_stocks})",
-                default=default_stock_key,
-            ).strip()
+            if auto_roll_id:
+                stock_key = film_stock or default_stock_key
+            else:
+                try:
+                    stock_key = Prompt.ask(
+                        f"Film stock key ({avail_stocks})",
+                        default=film_stock or default_stock_key,
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    stock_key = film_stock or default_stock_key
+
             stock_prof = profiles.film_stocks.get(stock_key)
             stock_brand = stock_prof.brand if stock_prof else "Kodak"
             stock_name = stock_prof.name if stock_prof else stock_key
             film_type = stock_prof.type if stock_prof else "Color Negative"
             iso_shot = stock_prof.iso if stock_prof else 200
 
-            process_val = Prompt.ask(
-                "Process (Standard / Pushed +1 / Pushed +2 / Pulled -1)",
-                default="Standard",
-            ).strip()
+            if auto_roll_id:
+                process_val = film_process or "Standard"
+            else:
+                try:
+                    process_val = Prompt.ask(
+                        "Process (Standard / Pushed +1 / Pushed +2 / Pulled -1)",
+                        default=film_process or "Standard",
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    process_val = film_process or "Standard"
 
             default_lab_key = next(iter(profiles.labs.keys()), "")
-            lab_key = Prompt.ask(
-                f"Processing lab key ({avail_labs})",
-                default=default_lab_key,
-            ).strip()
+            if auto_roll_id:
+                lab_key = film_lab or default_lab_key
+            else:
+                try:
+                    lab_key = Prompt.ask(
+                        f"Processing lab key ({avail_labs})",
+                        default=film_lab or default_lab_key,
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    lab_key = film_lab or default_lab_key
             lab_val = profiles.resolve_lab(lab_key) if lab_key else ""
 
             film_rolls_list.append(
@@ -496,6 +608,10 @@ def init_command(
         (album_dir / sub).mkdir(parents=True, exist_ok=True)
 
     yaml_file = save_album_yaml(album_cfg, album_dir / "album.yaml")
+
+    # Commit any film rolls added in this album to profiles.yaml
+    for roll in album_cfg.gear.film:
+        commit_roll_id(roll.roll_id, profiles, profiles_path)
 
     # Load effective config (merging parent if subalbum) before updating digikam4.db
     try:
