@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from photoflow.core.yaml_loader import AlbumConfig
+from photoflow.core.yaml_loader import AlbumConfig, normalize_input_path
 
 
 console = Console()
@@ -18,8 +18,8 @@ def compute_relative_path(album_path: Path | str, archive_root: Path | str) -> s
 
     Always starts with '/' and has no trailing slash (unless root '/').
     """
-    alb = Path(album_path).expanduser()
-    root = Path(archive_root).expanduser()
+    alb = normalize_input_path(album_path)
+    root = normalize_input_path(archive_root)
 
     try:
         rel = alb.relative_to(root)
@@ -82,7 +82,7 @@ def update_digikam_album(
 
     Returns True if a row was updated, False if not yet indexed or DB unavailable.
     """
-    db_file = Path(db_path).expanduser()
+    db_file = normalize_input_path(db_path)
     if not db_file.is_file():
         if not quiet:
             console.print(

@@ -349,4 +349,12 @@ TODO
 - [ ] Work out how I want to access these photos from other devices (copy exports to GPhotos or use an alternative client?). If using GPhotos, can I upload exports programatically to that?
 - [ ] Develop and test the AI integration.
 
-## 6. Post-draft notes
+## 6. Stage 1 implementation notes
+
+01/11/2026 - Have tried importing and stamping film scans so far.
+A few points:
+
+1. rclone mount is really quite slow for creating new files, so album init, photo ingestion and stamping is very slow. I think this is beacuse it makes synchronous calls to the Google Drive API when creating and moving files.
+2. The stamp does not add the aperture or focal length options on the metadata for film scans. Maybe it would be good to do this by introducing fields on the original lens metadata?
+3. I don't think the option to change the lens for film scans from digiKam exists.
+4. 400 ISO doesn't stamp on peranakan panoramics?

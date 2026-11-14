@@ -15,6 +15,7 @@ from rich.progress import Progress
 from rich.table import Table
 
 from photoflow.core.config import load_profiles
+from photoflow.core.yaml_loader import normalize_input_path
 
 
 console = Console()
@@ -68,9 +69,9 @@ def parse_stats_summary(data: dict[str, Any]) -> tuple[int, int, int, int]:
     return uploads_in_progress, uploads_queued, bytes_used, files_count
 
 
-def _compute_rel_album_path(album_path: Path, archive_root: Path) -> str:
-    alb = album_path.expanduser()
-    root = archive_root.expanduser()
+def _compute_rel_album_path(album_path: Path | str, archive_root: Path | str) -> str:
+    alb = normalize_input_path(album_path)
+    root = normalize_input_path(archive_root)
     try:
         rel = alb.relative_to(root)
         return rel.as_posix().strip("/")
@@ -177,8 +178,8 @@ def cache_warm(
     """Refresh rclone directory metadata and pre-warm album files into local NVMe cache."""
     profiles = load_profiles(profiles_path)
     effective_url = (rc_url or profiles.rclone_rc_url).rstrip("/")
-    root_dir = (archive_root or profiles.archive_root_path).expanduser()
-    target_dir = album_path.expanduser()
+    root_dir = normalize_input_path(archive_root or profiles.archive_root_path)
+    target_dir = normalize_input_path(album_path)
 
     if not target_dir.is_dir():
         console.print(f"[red]Album directory does not exist: {target_dir}[/red]")
@@ -250,8 +251,8 @@ def cache_evict(
     """Safely evict an album from local rclone VFS cache after verifying no pending uploads."""
     profiles = load_profiles(profiles_path)
     effective_url = rc_url or profiles.rclone_rc_url
-    root_dir = (archive_root or profiles.archive_root_path).expanduser()
-    vfs_cache_root = (cache_dir or profiles.rclone_cache_path).expanduser()
+    root_dir = normalize_input_path(archive_root or profiles.archive_root_path)
+    vfs_cache_root = normalize_input_path(cache_dir or profiles.rclone_cache_path)
 
     # 1. Upfront check: uploadsInProgress == 0 and uploadsQueued == 0
     try:
@@ -270,7 +271,7 @@ def cache_evict(
         )
         raise typer.Exit(code=1)
 
-    rel_album = _compute_rel_album_path(album_path.expanduser(), root_dir)
+    rel_album = _compute_rel_album_path(album_path, root_dir)
     cached_album_dir = vfs_cache_root / rel_album
 
     if not cached_album_dir.exists():

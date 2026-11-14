@@ -5,9 +5,22 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any, Literal, Sequence
+from urllib.parse import unquote, urlparse
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def normalize_input_path(raw_path: Path | str) -> Path:
+    """Normalize incoming path representations (including file:// URIs) to a Path."""
+    path_str = str(raw_path).strip().strip("'\"<>")
+    if path_str.startswith("file://") or path_str.startswith("file:/"):
+        parsed = urlparse(path_str)
+        path = unquote(parsed.path)
+        if path.startswith("/~"):
+            path = path[1:]
+        return Path(path).expanduser()
+    return Path(path_str).expanduser()
 
 
 SINGLE_DAY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_[A-Za-z0-9_-]+$")
@@ -62,16 +75,18 @@ def validate_album_nesting(
 
     Returns the album nesting depth (1 or 2).
     """
-    path = Path(album_path).expanduser()
+    path = normalize_input_path(album_path)
     parts = list(path.parts)
 
-    # Strip trailing media subfolder if path points to e.g. .../Scans
-    if parts and parts[-1] in MEDIA_SUBFOLDERS:
-        parts = parts[:-1]
+    # Strip media subfolder (and any staging subfolder/file beneath it, e.g. .../Scans/R042/01.jpg)
+    for idx, part in enumerate(parts):
+        if part in MEDIA_SUBFOLDERS:
+            parts = parts[:idx]
+            break
 
     rel_parts: list[str] | None = None
     if archive_root is not None:
-        root = Path(archive_root).expanduser()
+        root = normalize_input_path(archive_root)
         try:
             rel = Path(*parts).relative_to(root)
             rel_parts = list(rel.parts)
@@ -368,7 +383,11 @@ def merge_album_configs(parent: AlbumConfig, child: AlbumConfig) -> AlbumConfig:
         parent_val = getattr(parent, field_name)
         merged_scalars[field_name] = child_val if child_val is not None else parent_val
 
-    locations = _dedupe_list([*parent.locations, *child.locations])
+    locations = (
+        _dedupe_list(child.locations)
+        if child.locations
+        else _dedupe_list(parent.locations)
+    )
     album_tags = _dedupe_list([*parent.album_tags, *child.album_tags])
 
     # Merge digital gear (preserve parent + child, deduplicating identical body/lenses)
@@ -416,18 +435,22 @@ def merge_album_configs(parent: AlbumConfig, child: AlbumConfig) -> AlbumConfig:
 
 def find_album_yaml(start_path: Path | str) -> Path:
     """Walk upward from `start_path` to find the nearest `album.yaml`."""
-    path = Path(start_path).expanduser().resolve()
+    path = normalize_input_path(start_path).resolve()
     if path.is_file():
-        if path.name == "album.yaml":
+        if path.name == "album.yaml" and not any(
+            part in MEDIA_SUBFOLDERS for part in path.parent.parts
+        ):
             return path
         current = path.parent
     else:
         current = path
 
     while True:
-        candidate = current / "album.yaml"
-        if candidate.is_file():
-            return candidate
+        # Continue past media subfolders (e.g. Scans/ or Scans/R042/) up to the album root
+        if not any(part in MEDIA_SUBFOLDERS for part in current.parts):
+            candidate = current / "album.yaml"
+            if candidate.is_file():
+                return candidate
         if current.parent == current:
             break
         current = current.parent
@@ -512,7 +535,7 @@ def load_effective_album_yaml(
 
 def save_album_yaml(album: AlbumConfig, yaml_path: Path | str) -> Path:
     """Write an AlbumConfig to `album.yaml` on disk."""
-    target = Path(yaml_path).expanduser()
+    target = normalize_input_path(yaml_path)
     if target.is_dir():
         target = target / "album.yaml"
     target.parent.mkdir(parents=True, exist_ok=True)

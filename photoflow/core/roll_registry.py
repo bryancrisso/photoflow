@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from photoflow.core.config import ProfilesConfig, save_profiles
+from photoflow.core.yaml_loader import normalize_input_path
 
 
 ROLL_ID_PATTERN = re.compile(r"^R(\d+)$", re.IGNORECASE)
@@ -36,7 +37,7 @@ def format_roll_id(num: int, width: int = 3) -> str:
 
 def scan_archive_roll_ids(archive_root: Path | str) -> set[str]:
     """Perform a fast traversal across archive_root looking for album.yaml files without scanning media folders."""
-    root_path = Path(archive_root).expanduser()
+    root_path = normalize_input_path(archive_root)
     if not root_path.is_dir():
         return set()
 
@@ -67,7 +68,7 @@ def scan_archive_roll_ids(archive_root: Path | str) -> set[str]:
 
 def query_digikam_baseline_roll_ids(db_path: Path | str) -> set[str]:
     """Query digikam4.db in read-only mode for historical roll IDs without raising exceptions on lock/absence."""
-    path = Path(db_path).expanduser()
+    path = normalize_input_path(db_path)
     if not path.is_file():
         return set()
 

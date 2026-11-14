@@ -24,6 +24,7 @@ from photoflow.core.yaml_loader import (
     LensOverride,
     expand_frame_spec,
     load_effective_album_yaml,
+    normalize_input_path,
     resolve_lens_for_frame,
     save_album_yaml,
     validate_album_folder_name,
@@ -101,6 +102,30 @@ def test_max_two_level_nesting_below_year(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="exceeds maximum of 2 levels"):
         validate_album_nesting(level3, archive_root=archive_root)
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected"),
+    [
+        ("/home/bryanak/photos/01.jpg", Path("/home/bryanak/photos/01.jpg")),
+        (Path("/home/bryanak/photos/01.jpg"), Path("/home/bryanak/photos/01.jpg")),
+        ("file:///home/bryanak/photos/01.jpg", Path("/home/bryanak/photos/01.jpg")),
+        ("file://localhost/home/bryanak/photos/01.jpg", Path("/home/bryanak/photos/01.jpg")),
+        ("file:///home/bryanak/Summer%20Holiday/01.jpg", Path("/home/bryanak/Summer Holiday/01.jpg")),
+        ("\"file:///home/bryanak/photos/01.jpg\"", Path("/home/bryanak/photos/01.jpg")),
+        ("<file:///home/bryanak/photos/01.jpg>", Path("/home/bryanak/photos/01.jpg")),
+        (Path("file:///home/bryanak/photos/01.jpg"), Path("/home/bryanak/photos/01.jpg")),
+        ("file:/home/bryanak/photos/01.jpg", Path("/home/bryanak/photos/01.jpg")),
+    ],
+)
+def test_normalize_input_path(raw_input: Path | str, expected: Path) -> None:
+    assert normalize_input_path(raw_input) == expected
+
+
+def test_normalize_input_path_expanduser() -> None:
+    assert normalize_input_path("~/photos/01.jpg") == Path.home() / "photos/01.jpg"
+    assert normalize_input_path("file:///~/photos/01.jpg") == Path.home() / "photos/01.jpg"
+
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +312,6 @@ gear:
     assert effective.date_end == "2026-07-14"  # Overridden by child
     assert effective.notes == "Trip-wide notes."  # Inherited from parent
     assert effective.locations == [
-        "Asia",
         "Asia/China/Beijing",
         "Asia/China/Shanghai",
     ]

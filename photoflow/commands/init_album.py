@@ -23,6 +23,8 @@ from photoflow.core.yaml_loader import (
     GearConfig,
     LensOverride,
     load_effective_album_yaml,
+    merge_album_configs,
+    normalize_input_path,
     save_album_yaml,
     validate_album_folder_name,
     validate_album_nesting,
@@ -30,6 +32,28 @@ from photoflow.core.yaml_loader import (
 
 
 console = Console()
+
+
+def _sanitize_roll_dir_name(roll_id: str) -> str:
+    """Ensure a roll_id is a safe single directory name with no path separators."""
+    cleaned = re.sub(r"[/\\]+", "_", roll_id.strip()).lstrip(".")
+    return cleaned
+
+
+def _resolve_roll_staging_dirs(
+    album_dir: Path, mode: str, effective_cfg: AlbumConfig
+) -> list[Path]:
+    """Return `Scans/<roll_id>` staging directories for leaf albums (`flat` or `subalbum`)."""
+    if mode == "parent":
+        return []
+    staging_dirs: list[Path] = []
+    seen: set[str] = set()
+    for roll in effective_cfg.gear.film:
+        safe_id = _sanitize_roll_dir_name(roll.roll_id)
+        if safe_id and safe_id not in seen:
+            seen.add(safe_id)
+            staging_dirs.append(album_dir / "Scans" / safe_id)
+    return staging_dirs
 
 
 def _sanitize_slug(name: str) -> str:
@@ -219,7 +243,7 @@ def init_command(
 ) -> None:
     """Initialize a new flat album, multi-month parent album, or sub-album."""
     profiles = load_profiles(profiles_path)
-    root_dir = (archive_root or profiles.archive_root_path).expanduser()
+    root_dir = normalize_input_path(archive_root or profiles.archive_root_path)
 
     # 1. Mode selection
     cwd = Path.cwd().resolve()
@@ -241,9 +265,9 @@ def init_command(
     parent_yaml_cfg: AlbumConfig | None = None
     if resolved_mode == "subalbum":
         if parent_path is not None:
-            resolved_parent_dir = parent_path.expanduser().resolve()
+            resolved_parent_dir = normalize_input_path(parent_path).resolve()
         elif target_dir is not None:
-            resolved_parent_dir = target_dir.expanduser().resolve()
+            resolved_parent_dir = normalize_input_path(target_dir).resolve()
         elif is_in_album:
             resolved_parent_dir = cwd
         else:
@@ -252,7 +276,7 @@ def init_command(
             if not p_text or p_text == ".":
                 p_cand = cwd
             else:
-                p_cand = Path(p_text).expanduser()
+                p_cand = normalize_input_path(p_text)
                 if not p_cand.is_absolute() and not p_cand.exists():
                     p_cand = root_dir / p_cand
             resolved_parent_dir = p_cand.resolve()
@@ -592,12 +616,24 @@ def init_command(
     )
 
     subfolders_to_create = [] if resolved_mode == "parent" else sorted(MEDIA_SUBFOLDERS)
+    preview_effective_cfg = (
+        merge_album_configs(parent_yaml_cfg, album_cfg)
+        if resolved_mode == "subalbum" and parent_yaml_cfg is not None
+        else album_cfg
+    )
+    planned_roll_dirs = _resolve_roll_staging_dirs(album_dir, resolved_mode, preview_effective_cfg)
 
     if dry_run:
+        dry_lines = [
+            f"[bold green]Dry Run:[/bold green] Would create album at [cyan]{album_dir}[/cyan]",
+            f"Subfolders: {', '.join(subfolders_to_create) if subfolders_to_create else '(none - parent album)'}",
+        ]
+        if planned_roll_dirs:
+            rel_rolls = ", ".join(f"Scans/{d.name}/" for d in planned_roll_dirs)
+            dry_lines.append(f"Roll Staging Folders: [cyan]{rel_rolls}[/cyan]")
         console.print(
             Panel(
-                f"[bold green]Dry Run:[/bold green] Would create album at [cyan]{album_dir}[/cyan]\n"
-                f"Subfolders: {', '.join(subfolders_to_create) if subfolders_to_create else '(none - parent album)'}",
+                "\n".join(dry_lines),
                 title="photoflow init (dry-run)",
             )
         )
@@ -613,11 +649,15 @@ def init_command(
     for roll in album_cfg.gear.film:
         commit_roll_id(roll.roll_id, profiles, profiles_path)
 
-    # Load effective config (merging parent if subalbum) before updating digikam4.db
+    # Load effective config (merging parent if subalbum) before creating roll staging dirs & updating digikam4.db
     try:
         effective_cfg = load_effective_album_yaml(yaml_file)
     except Exception:
-        effective_cfg = album_cfg
+        effective_cfg = preview_effective_cfg
+
+    created_roll_dirs = _resolve_roll_staging_dirs(album_dir, resolved_mode, effective_cfg)
+    for staging_dir in created_roll_dirs:
+        staging_dir.mkdir(parents=True, exist_ok=True)
 
     update_digikam_album(
         effective_cfg,
@@ -626,10 +666,17 @@ def init_command(
         profiles.digikam_db_path,
     )
 
+    summary_lines = [
+        f"Created [bold green]{resolved_mode}[/bold green] album at [cyan]{album_dir}[/cyan]",
+        f"Metadata saved to [cyan]{yaml_file}[/cyan]",
+    ]
+    if created_roll_dirs:
+        rel_rolls = ", ".join(f"Scans/{d.name}/" for d in created_roll_dirs)
+        summary_lines.append(f"Roll Staging Folders: [cyan]{rel_rolls}[/cyan]")
+
     console.print(
         Panel(
-            f"Created [bold green]{resolved_mode}[/bold green] album at [cyan]{album_dir}[/cyan]\n"
-            f"Metadata saved to [cyan]{yaml_file}[/cyan]",
+            "\n".join(summary_lines),
             title="photoflow init",
         )
     )

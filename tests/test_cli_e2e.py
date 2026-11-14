@@ -320,7 +320,7 @@ def test_cli_init_parent_and_subalbum(
     # Verify upward inheritance from sub_dir
     eff = load_effective_album_yaml(sub_dir)
     assert eff.parent_album == "../album.yaml"
-    assert eff.locations == ["Asia", "Asia/China/Beijing"]
+    assert eff.locations == ["Asia/China/Beijing"]
     assert len(eff.gear.digital) == 1
     assert eff.gear.digital[0].body == "Canon EOS R10"
 
@@ -469,4 +469,239 @@ def test_cli_auto_roll_id_sequential_tracking(tmp_path: Path) -> None:
     # 5. Assert profiles.yaml has last_roll_id: "R005"
     reloaded_profiles = load_profiles(profiles_file)
     assert reloaded_profiles.last_roll_id == "R005"
+
+
+def test_cli_init_scaffolds_roll_staging_dirs_and_integrates_with_autoflatten(
+    tmp_path: Path,
+) -> None:
+    """Verify photoflow init scaffolds Scans/<roll_id>/ for flat, multi-roll subalbum, inherited parent rolls, and E2E stamp auto-flatten."""
+    profiles_file = _write_test_profiles(tmp_path)
+    archive_dir = tmp_path / "Archive"
+
+    # 0. Verify --dry-run previews Scans/R001/ without creating directories on disk
+    res_dry = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "flat",
+            "--date-start",
+            "2026-05-10",
+            "--name",
+            "DryRun_Walk",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--dry-run",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_dry.exit_code == 0, res_dry.output
+    assert "Scans/R001/" in res_dry.output
+    assert not (archive_dir / "2026" / "2026-05-10_DryRun_Walk").exists()
+
+    # 1. Single-Roll Flat Album: creates Scans/R001/
+    res_flat = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "flat",
+            "--date-start",
+            "2026-05-14",
+            "--name",
+            "Single_Roll_Walk",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_flat.exit_code == 0, res_flat.output
+    assert "Scans/R001/" in res_flat.output
+    flat_dir = archive_dir / "2026" / "2026-05-14_Single_Roll_Walk"
+    assert (flat_dir / "Scans" / "R001").is_dir()
+
+    # 2. Multi-Roll Sub-Album: parent has no rolls, subalbum 02_Japan has 3 rolls (R002, R003, R004)
+    res_parent_no_roll = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "parent",
+            "--date-start",
+            "2026-07-01",
+            "--date-end",
+            "2026-08-31",
+            "--name",
+            "East_Asia",
+            "--rolls",
+            "0",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_parent_no_roll.exit_code == 0, res_parent_no_roll.output
+    east_asia_dir = archive_dir / "2026" / "2026-07--08_East_Asia"
+    assert not (east_asia_dir / "Scans").exists()
+
+    res_japan = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--parent",
+            str(east_asia_dir),
+            "--name",
+            "02_Japan",
+            "--auto-roll-id",
+            "--rolls",
+            "3",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_japan.exit_code == 0, res_japan.output
+    japan_dir = east_asia_dir / "02_Japan"
+    for rid in ("R002", "R003", "R004"):
+        assert (japan_dir / "Scans" / rid).is_dir()
+        assert f"Scans/{rid}/" in res_japan.output
+
+    # 3. Inherited Cross-Border Roll:
+    # Reset last_roll_id to None in a fresh profiles config so parent gets R001 and child gets R002
+    fresh_tmp = tmp_path / "cross_border"
+    fresh_tmp.mkdir()
+    fresh_profiles = _write_test_profiles(fresh_tmp)
+    fresh_archive = fresh_tmp / "Archive"
+
+    res_parent_with_roll = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "parent",
+            "--date-start",
+            "2026-09-01",
+            "--date-end",
+            "2026-10-15",
+            "--name",
+            "Europe_Rail",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--config",
+            str(fresh_profiles),
+        ],
+    )
+    assert res_parent_with_roll.exit_code == 0, res_parent_with_roll.output
+    europe_parent_dir = fresh_archive / "2026" / "2026-09--10_Europe_Rail"
+    # Parent container invariant: NO Scans/ or Scans/R001/ inside parent
+    assert not (europe_parent_dir / "Scans").exists()
+
+    res_child = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "subalbum",
+            "--parent",
+            str(europe_parent_dir),
+            "--name",
+            "01_France",
+            "--auto-roll-id",
+            "--rolls",
+            "1",
+            "--config",
+            str(fresh_profiles),
+        ],
+    )
+    assert res_child.exit_code == 0, res_child.output
+    france_dir = europe_parent_dir / "01_France"
+    # Child subalbum must have BOTH Scans/R001/ (inherited from parent) and Scans/R002/ (local)
+    assert (france_dir / "Scans" / "R001").is_dir()
+    assert (france_dir / "Scans" / "R002").is_dir()
+    assert "Scans/R001/" in res_child.output
+    assert "Scans/R002/" in res_child.output
+
+    # 4. End-to-End Integration with Auto-Flatten:
+    # Populate Scans/R001/ in flat_dir with dummy .jpg files and run `photoflow stamp`
+    staged_r001 = flat_dir / "Scans" / "R001"
+    for fname in ("01.jpg", "02.jpg"):
+        (staged_r001 / fname).write_bytes(MINIMAL_JPEG_BYTES)
+
+    res_stamp = runner.invoke(
+        app,
+        ["stamp", str(flat_dir), "--config", str(profiles_file)],
+    )
+    assert res_stamp.exit_code == 0, res_stamp.output
+
+    # Staging folder removed, files prefixed and flattened into Scans/
+    assert not staged_r001.exists()
+    flat_img_1 = flat_dir / "Scans" / "R001_01.jpg"
+    flat_img_2 = flat_dir / "Scans" / "R001_02.jpg"
+    assert flat_img_1.is_file()
+    assert flat_img_2.is_file()
+    assert get_sidecar_path(flat_img_1).is_file()
+    assert get_sidecar_path(flat_img_2).is_file()
+
+    stamped_meta = read_metadata_batch(
+        [flat_img_1, get_sidecar_path(flat_img_1), flat_img_2, get_sidecar_path(flat_img_2)]
+    )
+    xmp_1 = stamped_meta[get_sidecar_path(flat_img_1).resolve()]
+    assert str(xmp_1["XMP-photoflow:RollID"]) == "R001"
+    assert str(xmp_1["XMP-photoflow:FrameNumber"]) == "1"
+    assert "Film/Roll/R001" in extract_existing_tags(xmp_1)
+
+
+def test_cli_gui_caller_file_uri_normalization(tmp_path: Path) -> None:
+    """Verify GUI callers passing file:// URIs (e.g. from file managers or digiKam) are normalized."""
+    profiles_file = _write_test_profiles(tmp_path)
+    archive_dir = tmp_path / "Archive"
+
+    # 1. Initialize an album using a file:// URI for --parent
+    parent_res = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "flat",
+            "--date-start",
+            "2026-05-14",
+            "--name",
+            "URI_Album",
+            "--rolls",
+            "0",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert parent_res.exit_code == 0, parent_res.output
+    album_dir = archive_dir / "2026" / "2026-05-14_URI_Album"
+    assert album_dir.is_dir()
+
+    scan_file = album_dir / "Scans" / "01.jpg"
+    scan_file.write_bytes(MINIMAL_JPEG_BYTES)
+
+    # 2. Invoke `photoflow stamp` with a file:// URI (as passed by GUI desktop entries with %U or %F)
+    file_uri = f"file://{scan_file.resolve().as_posix()}"
+    res_stamp = runner.invoke(
+        app,
+        ["stamp", file_uri, "--config", str(profiles_file)],
+    )
+    assert res_stamp.exit_code == 0, res_stamp.output
+    assert get_sidecar_path(scan_file).is_file()
+
+    # 3. Invoke `photoflow maintain lint` with a file:// URI
+    album_uri = f"file://{album_dir.resolve().as_posix()}"
+    res_lint = runner.invoke(
+        app,
+        ["maintain", "lint", album_uri, "--config", str(profiles_file)],
+    )
+    assert res_lint.exit_code == 0, res_lint.output
+    assert "Archive lint passed" in res_lint.output
+
+
 

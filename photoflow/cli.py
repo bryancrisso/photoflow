@@ -6,6 +6,7 @@ import typer
 
 from photoflow.commands.cache import cache_app
 from photoflow.commands.init_album import init_command
+from photoflow.commands.maintain import maintain_app
 from photoflow.commands.stamp import stamp_command
 
 
@@ -22,6 +23,7 @@ app.command(name="stamp", help="Stamp 3-layer EXIF and XMP sidecar metadata onto
     stamp_command
 )
 app.add_typer(cache_app, name="cache")
+app.add_typer(maintain_app, name="maintain")
 
 
 if __name__ == "__main__":

@@ -109,7 +109,7 @@ def merge_hierarchical_tags(
     existing_tags: Sequence[str],
     new_tags: Sequence[str],
     *,
-    replace_prefixes: tuple[str, ...] = ("Film/Lens/", "Stage/"),
+    replace_prefixes: tuple[str, ...] = ("Film/Lens/", "Stage/", "Location/"),
 ) -> list[str]:
     """Merge new hierarchical tags with existing tags while preserving user tags.
 
@@ -142,6 +142,7 @@ def build_album_hierarchical_tags(
     stage: str,
     *,
     roll: FilmRollConfig | None = None,
+    roll_id: str | None = None,
     lens_tags: Sequence[str] = (),
     is_digital: bool = False,
 ) -> list[str]:
@@ -161,6 +162,9 @@ def build_album_hierarchical_tags(
         tags.append(f"Film/Process/{roll.process}")
         if roll.lab:
             tags.append(f"Film/Lab/{roll.lab}")
+        tags.extend(lens_tags)
+    elif roll_id is not None:
+        tags.append(f"Film/Roll/{roll_id}")
         tags.extend(lens_tags)
     elif is_digital or stage == "RAW":
         tags.append("Medium/Digital")

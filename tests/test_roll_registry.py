@@ -64,21 +64,30 @@ def test_format_roll_id(num: int, width: int, expected: str) -> None:
     assert format_roll_id(num, width=width) == expected
 
 
-def test_suggested_sequence_generation() -> None:
+def test_suggested_sequence_generation(tmp_path: Path) -> None:
+    empty_archive = str(tmp_path / "EmptyArchive")
+    empty_db = str(tmp_path / "missing_digikam4.db")
+
     # 1. Empty state -> R001
-    cfg_empty = ProfilesConfig()
+    cfg_empty = ProfilesConfig(archive_root=empty_archive, digikam_db=empty_db)
     assert get_next_suggested_roll_id(cfg_empty) == "R001"
 
     # 2. R040 -> R041
-    cfg_40 = ProfilesConfig(last_roll_id="R040")
+    cfg_40 = ProfilesConfig(
+        archive_root=empty_archive, digikam_db=empty_db, last_roll_id="R040"
+    )
     assert get_next_suggested_roll_id(cfg_40) == "R041"
 
     # 3. R099 -> R100
-    cfg_99 = ProfilesConfig(last_roll_id="R099")
+    cfg_99 = ProfilesConfig(
+        archive_root=empty_archive, digikam_db=empty_db, last_roll_id="R099"
+    )
     assert get_next_suggested_roll_id(cfg_99) == "R100"
 
     # 4. R999 -> R1000
-    cfg_999 = ProfilesConfig(last_roll_id="R999")
+    cfg_999 = ProfilesConfig(
+        archive_root=empty_archive, digikam_db=empty_db, last_roll_id="R999"
+    )
     assert get_next_suggested_roll_id(cfg_999) == "R1000"
 
 
