@@ -137,7 +137,16 @@ def build_folder_name(
     elif "--" in date_start:
         folder_name = f"{date_start}_{slug}"
     else:
-        folder_name = f"{date_start}_{slug}"
+        start_month = date_start[5:7] if len(date_start) >= 7 else None
+        end_month = (
+            date_end[5:7]
+            if date_end and len(date_end) >= 7
+            else (date_end[:2] if date_end and len(date_end) == 2 else start_month)
+        )
+        if start_month and end_month and (start_month != end_month or len(date_start) == 7):
+            folder_name = f"{year_str}-{start_month}--{end_month}_{slug}"
+        else:
+            folder_name = f"{date_start}_{slug}"
     validate_album_folder_name(folder_name, allow_subalbum=False)
     return year_str, folder_name
 
@@ -297,7 +306,7 @@ def init_command(
         prompt_label = (
             "Start Date (YYYY-MM-DD or YYYY-MM)"
             if resolved_mode in {"parent", "subalbum"}
-            else "Date (YYYY-MM-DD or YYYY-00)"
+            else "Start Date (YYYY-MM-DD, YYYY-MM, or YYYY-00)"
         )
         try:
             resolved_date_start = Prompt.ask(prompt_label, default=default_date).strip()
@@ -305,7 +314,7 @@ def init_command(
             resolved_date_start = default_date
 
     resolved_date_end = date_end.strip() if date_end is not None else None
-    if resolved_mode in {"parent", "subalbum"} and not resolved_date_end:
+    if not resolved_date_end:
         default_end = (
             (parent_yaml_cfg.date_end if parent_yaml_cfg and parent_yaml_cfg.date_end else None)
             or resolved_date_start
@@ -317,8 +326,6 @@ def init_command(
             ).strip()
         except (EOFError, KeyboardInterrupt):
             resolved_date_end = default_end
-    elif resolved_date_end is None:
-        resolved_date_end = resolved_date_start
 
     resolved_name = (name or "").strip()
     if not resolved_name:

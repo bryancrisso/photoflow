@@ -73,7 +73,8 @@ def test_cli_init_and_stamp_e2e_lifecycle(tmp_path: Path) -> None:
     interactive_inputs = "\n".join(
         [
             "flat",  # Album Mode
-            "2026-05-14",  # Date
+            "2026-05-14",  # Start Date
+            "",  # End Date (default = Start Date)
             "LakeDistrict_Hike",  # Event Name
             "Day_Outing",  # Category
             "Europe/UK/Lake District",  # Locations
@@ -702,6 +703,70 @@ def test_cli_gui_caller_file_uri_normalization(tmp_path: Path) -> None:
     )
     assert res_lint.exit_code == 0, res_lint.output
     assert "Archive lint passed" in res_lint.output
+
+
+def test_cli_init_flat_album_date_range(tmp_path: Path) -> None:
+    """Verify flat albums support multi-day and multi-month date ranges."""
+    profiles_file = _write_test_profiles(tmp_path)
+    archive_dir = tmp_path / "Archive"
+
+    # 1. Interactive multi-month flat album (2026-05-28 to 2026-06-04 -> 2026-05--06_Scotland_Roadtrip)
+    interactive_inputs = "\n".join(
+        [
+            "flat",  # Album Mode
+            "2026-05-28",  # Start Date
+            "2026-06-04",  # End Date
+            "Scotland_Roadtrip",  # Event Name
+            "Trip",  # Category
+            "Europe/UK/Scotland",  # Locations
+            "none",  # Digital cameras
+            "",  # Add a film roll? -> n
+        ]
+    ) + "\n"
+
+    res_multi_month = runner.invoke(
+        app,
+        ["init", "--config", str(profiles_file)],
+        input=interactive_inputs,
+    )
+    assert res_multi_month.exit_code == 0, res_multi_month.output
+
+    mm_dir = archive_dir / "2026" / "2026-05--06_Scotland_Roadtrip"
+    assert mm_dir.is_dir()
+    assert (mm_dir / "Scans").is_dir()
+    mm_cfg = load_effective_album_yaml(mm_dir)
+    assert mm_cfg.date_start == "2026-05-28"
+    assert mm_cfg.date_end == "2026-06-04"
+
+    # 2. Same-month multi-day flat album via CLI options (2026-08-10 to 2026-08-14 -> 2026-08-10_Weekend_Camp)
+    res_same_month = runner.invoke(
+        app,
+        [
+            "init",
+            "--mode",
+            "flat",
+            "--date-start",
+            "2026-08-10",
+            "--date-end",
+            "2026-08-14",
+            "--name",
+            "Weekend_Camp",
+            "--digital",
+            "none",
+            "--rolls",
+            "0",
+            "--config",
+            str(profiles_file),
+        ],
+    )
+    assert res_same_month.exit_code == 0, res_same_month.output
+
+    sm_dir = archive_dir / "2026" / "2026-08-10_Weekend_Camp"
+    assert sm_dir.is_dir()
+    sm_cfg = load_effective_album_yaml(sm_dir)
+    assert sm_cfg.date_start == "2026-08-10"
+    assert sm_cfg.date_end == "2026-08-14"
+
 
 
 
